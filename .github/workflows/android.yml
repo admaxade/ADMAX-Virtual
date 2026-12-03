@@ -80,8 +80,8 @@ jobs:
 
           "$SDKMANAGER" --install \
             "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
+            "platforms;android-36" \
+            "build-tools;36.0.0"
 
           "$SDKMANAGER" --list_installed
 
@@ -101,6 +101,7 @@ jobs:
           fi
 
           mkdir -p extracted
+
           unzip -oq "$ZIP_FILE" -d extracted
 
           PROJECT_DIR="extracted/ADMAX_VIRTUAL_Source"
@@ -108,8 +109,10 @@ jobs:
           if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
             echo "ERROR: Android project was not found."
             echo "Expected: $PROJECT_DIR/app/build.gradle.kts"
+
             find extracted -maxdepth 5 \
               \( -name build.gradle -o -name build.gradle.kts \)
+
             exit 1
           fi
 
@@ -117,7 +120,7 @@ jobs:
 
           echo "Project found: $PROJECT_DIR"
 
-      # 7. Fix expired target SDK in CI workspace only
+      # 7. Fix target SDK for CI workspace only
       - name: Update target SDK for CI build
         shell: bash
         run: |
@@ -129,19 +132,36 @@ jobs:
 
           grep -n "targetSdk" "$GRADLE_FILE" || true
 
-          if grep -Eq 'targetSdk[[:space:]]*=[[:space:]]*28' "$GRADLE_FILE"; then
-            sed -i -E \
-              's/(targetSdk[[:space:]]*=[[:space:]]*)28/\135/' \
-              "$GRADLE_FILE"
-          fi
+          python3 - "$GRADLE_FILE" <<'PY'
+          import pathlib
+          import re
+          import sys
 
-          if ! grep -Eq 'targetSdk[[:space:]]*=[[:space:]]*(33|34|35|36)' "$GRADLE_FILE"; then
-            echo "ERROR: targetSdk was not updated or has an unsupported format."
-            grep -n "targetSdk" "$GRADLE_FILE" || true
-            exit 1
-          fi
+          path = pathlib.Path(sys.argv[1])
+          content = path.read_text()
 
-          echo "Updated targetSdk:"
+          pattern = r'(targetSdk\s*=\s*)28'
+          updated, count = re.subn(pattern, r'\g<1>35', content)
+
+          if count:
+              path.write_text(updated)
+              print("Updated targetSdk from 28 to 35.")
+
+          match = re.search(r'targetSdk\s*=\s*(\d+)', updated)
+
+          if not match:
+              raise SystemExit("ERROR: targetSdk configuration was not found.")
+
+          target = int(match.group(1))
+
+          if target not in (33, 34, 35, 36):
+              raise SystemExit(
+                  f"ERROR: Unsupported targetSdk value: {target}"
+              )
+
+          print(f"Final targetSdk: {target}")
+          PY
+
           grep -n "targetSdk" "$GRADLE_FILE"
 
       # 8. Verify build environment
@@ -155,8 +175,8 @@ jobs:
 
           echo "ANDROID_HOME=$ANDROID_HOME"
 
-          test -d "$ANDROID_HOME/platforms/android-35"
-          test -d "$ANDROID_HOME/build-tools/35.0.0"
+          test -d "$ANDROID_HOME/platforms/android-36"
+          test -d "$ANDROID_HOME/build-tools/36.0.0"
 
           echo "Android SDK verification successful."
 
@@ -194,10 +214,12 @@ jobs:
           set -euo pipefail
 
           echo "Debug APK files:"
+
           find "$PROJECT_DIR/app/build/outputs/apk/debug" \
             -type f -name "*.apk"
 
           echo "Release APK files:"
+
           find "$PROJECT_DIR/app/build/outputs/apk/release" \
             -type f -name "*.apk"
 
@@ -206,6 +228,8 @@ jobs:
 
           test -n "$(find "$PROJECT_DIR/app/build/outputs/apk/release" \
             -type f -name "*.apk" -print -quit)"
+
+          echo "APK verification successful."
 
       # 13. Upload APK artifacts
       - name: Upload APK artifacts
