@@ -1,4 +1,4 @@
-name: ADMAX VIRTUAL - Android CI
+name: ADMAX VIRTUAL - ZIP Android CI
 
 on:
   workflow_dispatch:
@@ -14,10 +14,8 @@ concurrency:
 
 jobs:
   build:
-    name: Test and build APKs
     runs-on: ubuntu-latest
     timeout-minutes: 90
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,44 +24,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           ZIP_NAME="ADMAX_VIRTUAL_Source_Starter.zip"
-
-          SOURCE_ZIP="$(find "$GITHUB_WORKSPACE" \
-            -type f -name "$ZIP_NAME" -print -quit)"
-
+          SOURCE_ZIP="$(find "$GITHUB_WORKSPACE" -type f -name "$ZIP_NAME" -print -quit)"
           if [ -z "$SOURCE_ZIP" ]; then
-            echo "ERROR: $ZIP_NAME not found!"
-            echo "Available ZIP files:"
-            find "$GITHUB_WORKSPACE" -type f -name "*.zip"
+            echo "ERROR: $ZIP_NAME not found in repository."
+            find "$GITHUB_WORKSPACE" -type f -name '*.zip' -print
             exit 1
           fi
-
-          echo "Found: $SOURCE_ZIP"
-
           EXTRACT_DIR="$RUNNER_TEMP/ADMAX_SOURCE"
           mkdir -p "$EXTRACT_DIR"
-
           unzip -q "$SOURCE_ZIP" -d "$EXTRACT_DIR"
-
-          SETTINGS_FILE="$(find "$EXTRACT_DIR" \
-            -type f \( -name settings.gradle.kts -o -name settings.gradle \) \
-            -print -quit)"
-
-          if [ -z "$SETTINGS_FILE" ]; then
-            echo "ERROR: Gradle settings file not found."
-            find "$EXTRACT_DIR" -maxdepth 4 -type f
-            exit 1
-          fi
-
+          SETTINGS_FILE="$(find "$EXTRACT_DIR" -type f \
+            \( -name settings.gradle.kts -o -name settings.gradle \) -print -quit)"
+          test -n "$SETTINGS_FILE" || { echo "Gradle settings file missing"; exit 1; }
           PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
-
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          echo "Project detected: $PROJECT_DIR"
-
-          test -f "$PROJECT_DIR/app/build.gradle.kts" -o \
-               -f "$PROJECT_DIR/app/build.gradle"
+          test -f "$PROJECT_DIR/app/build.gradle.kts" -o -f "$PROJECT_DIR/app/build.gradle"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -80,87 +56,51 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Install Android SDK components
-        shell: bash
         run: |
-          set -euo pipefail
-
           yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;36.0.0"
-
-      - name: Validate extracted project
+      - name: Validate project and native libraries
         shell: bash
         run: |
           set -euo pipefail
-
-          echo "Project: $PROJECT_DIR"
-
           test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
-
-          if [ -f "$PROJECT_DIR/gradlew" ]; then
-            chmod +x "$PROJECT_DIR/gradlew"
-          fi
+          for abi in arm64-v8a armeabi-v7a; do
+            for lib in libmcloner.so libmclonervm.so libzkjktt.so; do
+              test -s "$PROJECT_DIR/app/src/main/jniLibs/$abi/$lib" || {
+                echo "Missing native library: $abi/$lib"; exit 1;
+              }
+            done
+          done
 
       - name: Run unit tests
-        run: |
-          gradle -p "$PROJECT_DIR" \
-            :app:testDebugUnitTest \
-            --no-daemon --stacktrace
+        run: gradle -p "$PROJECT_DIR" :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build Debug APK
-        run: |
-          gradle -p "$PROJECT_DIR" \
-            :app:assembleDebug \
-            --no-daemon --stacktrace
+        run: gradle -p "$PROJECT_DIR" :app:assembleDebug --no-daemon --stacktrace
 
       - name: Build Release APK
-        run: |
-          gradle -p "$PROJECT_DIR" \
-            :app:assembleRelease \
-            --no-daemon --stacktrace
+        run: gradle -p "$PROJECT_DIR" :app:assembleRelease --no-daemon --stacktrace
 
-      - name: Collect APK files
+      - name: Verify APK signatures and collect outputs
         shell: bash
         run: |
           set -euo pipefail
-
-          mkdir -p "$GITHUB_WORKSPACE/build-ci"
-
-          DEBUG_APK="$(find "$PROJECT_DIR/app/build/outputs/apk/debug" \
-            -type f -name "*.apk" -print -quit)"
-
-          RELEASE_APK="$(find "$PROJECT_DIR/app/build/outputs/apk/release" \
-            -type f -name "*.apk" -print -quit)"
-
-          test -n "$DEBUG_APK"
-          test -n "$RELEASE_APK"
-
-          cp "$DEBUG_APK" build-ci/ADMAX-VIRTUAL-debug.apk
-          cp "$RELEASE_APK" build-ci/ADMAX-VIRTUAL-release.apk
-
-          sha256sum build-ci/*.apk \
-            > build-ci/SHA256SUMS.txt
-
-      - name: Verify APK signatures
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-
-          "$APKSIGNER" verify \
-            build-ci/ADMAX-VIRTUAL-debug.apk
-
-          "$APKSIGNER" verify \
-            build-ci/ADMAX-VIRTUAL-release.apk
+          OUT="$GITHUB_WORKSPACE/build-ci"
+          mkdir -p "$OUT"
+          DEBUG_APK="$(find "$PROJECT_DIR/app/build/outputs/apk/debug" -type f -name '*.apk' -print -quit)"
+          RELEASE_APK="$(find "$PROJECT_DIR/app/build/outputs/apk/release" -type f -name '*.apk' -print -quit)"
+          test -n "$DEBUG_APK" && test -n "$RELEASE_APK"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$DEBUG_APK"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$RELEASE_APK"
+          cp "$DEBUG_APK" "$OUT/ADMAX-VIRTUAL-debug.apk"
+          cp "$RELEASE_APK" "$OUT/ADMAX-VIRTUAL-release.apk"
+          sha256sum "$OUT"/*.apk > "$OUT/SHA256SUMS.txt"
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ADMAX-VIRTUAL-APKs
+          name: ADMAX-VIRTUAL-APKs-${{ github.run_number }}
           path: build-ci/*
           if-no-files-found: error
           retention-days: 14
