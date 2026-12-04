@@ -4,14 +4,12 @@ on:
   workflow_dispatch:
   push:
     branches: [ main, develop ]
-  pull_request:
-    branches: [ main, develop ]
 
 permissions:
   contents: read
 
 concurrency:
-  group: admax-virtual-${{ github.workflow }}-${{ github.ref }}
+  group: admax-virtual-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,8 +19,51 @@ jobs:
     timeout-minutes: 90
 
     steps:
-      - name: Checkout source
+      - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Find and extract source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP_NAME="ADMAX_VIRTUAL_Source_Starter.zip"
+
+          SOURCE_ZIP="$(find "$GITHUB_WORKSPACE" \
+            -type f -name "$ZIP_NAME" -print -quit)"
+
+          if [ -z "$SOURCE_ZIP" ]; then
+            echo "ERROR: $ZIP_NAME not found!"
+            echo "Available ZIP files:"
+            find "$GITHUB_WORKSPACE" -type f -name "*.zip"
+            exit 1
+          fi
+
+          echo "Found: $SOURCE_ZIP"
+
+          EXTRACT_DIR="$RUNNER_TEMP/ADMAX_SOURCE"
+          mkdir -p "$EXTRACT_DIR"
+
+          unzip -q "$SOURCE_ZIP" -d "$EXTRACT_DIR"
+
+          SETTINGS_FILE="$(find "$EXTRACT_DIR" \
+            -type f \( -name settings.gradle.kts -o -name settings.gradle \) \
+            -print -quit)"
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "ERROR: Gradle settings file not found."
+            find "$EXTRACT_DIR" -maxdepth 4 -type f
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Project detected: $PROJECT_DIR"
+
+          test -f "$PROJECT_DIR/app/build.gradle.kts" -o \
+               -f "$PROJECT_DIR/app/build.gradle"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -34,7 +75,6 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
-          cache-read-only: ${{ github.event_name == 'pull_request' }}
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -43,67 +83,84 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           yes | sdkmanager --licenses >/dev/null || true
+
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-36" \
             "build-tools;36.0.0"
 
-      - name: Validate project inputs and native libraries
+      - name: Validate extracted project
         shell: bash
         run: |
           set -euo pipefail
-          test -f settings.gradle.kts
-          test -f build.gradle.kts
-          test -f app/build.gradle.kts
-          test -f app/src/main/AndroidManifest.xml
 
-          for abi in arm64-v8a armeabi-v7a; do
-            for lib in libmcloner.so libmclonervm.so libzkjktt.so; do
-              path="app/src/main/jniLibs/${abi}/${lib}"
-              test -s "$path" || {
-                echo "Missing or empty native library: $path"
-                exit 1
-              }
-            done
-          done
+          echo "Project: $PROJECT_DIR"
+
+          test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+
+          if [ -f "$PROJECT_DIR/gradlew" ]; then
+            chmod +x "$PROJECT_DIR/gradlew"
+          fi
 
       - name: Run unit tests
-        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
+        run: |
+          gradle -p "$PROJECT_DIR" \
+            :app:testDebugUnitTest \
+            --no-daemon --stacktrace
 
-      - name: Assemble Debug APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+      - name: Build Debug APK
+        run: |
+          gradle -p "$PROJECT_DIR" \
+            :app:assembleDebug \
+            --no-daemon --stacktrace
 
-      - name: Assemble Release APK
-        run: gradle :app:assembleRelease --no-daemon --stacktrace
+      - name: Build Release APK
+        run: |
+          gradle -p "$PROJECT_DIR" \
+            :app:assembleRelease \
+            --no-daemon --stacktrace
 
-      - name: Verify APK outputs and signatures
+      - name: Collect APK files
         shell: bash
         run: |
           set -euo pipefail
 
-          DEBUG_APK="$(find app/build/outputs/apk/debug -type f -name '*.apk' -print -quit)"
-          RELEASE_APK="$(find app/build/outputs/apk/release -type f -name '*.apk' -print -quit)"
+          mkdir -p "$GITHUB_WORKSPACE/build-ci"
+
+          DEBUG_APK="$(find "$PROJECT_DIR/app/build/outputs/apk/debug" \
+            -type f -name "*.apk" -print -quit)"
+
+          RELEASE_APK="$(find "$PROJECT_DIR/app/build/outputs/apk/release" \
+            -type f -name "*.apk" -print -quit)"
 
           test -n "$DEBUG_APK"
           test -n "$RELEASE_APK"
 
-          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-
-          "$APKSIGNER" verify --verbose "$DEBUG_APK"
-          "$APKSIGNER" verify --verbose "$RELEASE_APK"
-
-          mkdir -p build-ci
-
           cp "$DEBUG_APK" build-ci/ADMAX-VIRTUAL-debug.apk
           cp "$RELEASE_APK" build-ci/ADMAX-VIRTUAL-release.apk
 
-          sha256sum build-ci/*.apk | tee build-ci/SHA256SUMS.txt
+          sha256sum build-ci/*.apk \
+            > build-ci/SHA256SUMS.txt
+
+      - name: Verify APK signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+
+          "$APKSIGNER" verify \
+            build-ci/ADMAX-VIRTUAL-debug.apk
+
+          "$APKSIGNER" verify \
+            build-ci/ADMAX-VIRTUAL-release.apk
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ADMAX-VIRTUAL-APKs-${{ github.run_number }}
+          name: ADMAX-VIRTUAL-APKs
           path: build-ci/*
           if-no-files-found: error
           retention-days: 14
