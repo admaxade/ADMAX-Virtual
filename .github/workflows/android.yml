@@ -24,10 +24,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_NAME="ADMAX_VIRTUAL_Source_Starter.zip"
-          SOURCE_ZIP="$(find "$GITHUB_WORKSPACE" -type f -name "$ZIP_NAME" -print -quit)"
+          SOURCE_ZIP=""
+          for ZIP_NAME in "ADMAX_VIRTUAL_Source_Starter2_Updated.zip" "ADMAX_VIRTUAL_Source_Starter2.zip" "ADMAX_VIRTUAL_Source_Starter.zip"; do
+            SOURCE_ZIP="$(find "$GITHUB_WORKSPACE" -type f -name "$ZIP_NAME" -print -quit)"
+            if [ -n "$SOURCE_ZIP" ]; then
+              echo "Using source archive: $SOURCE_ZIP"
+              break
+            fi
+          done
           if [ -z "$SOURCE_ZIP" ]; then
-            echo "ERROR: $ZIP_NAME not found in repository."
+            echo "ERROR: Expected ADMAX_VIRTUAL_Source_Starter2_Updated.zip, ADMAX_VIRTUAL_Source_Starter2.zip, or ADMAX_VIRTUAL_Source_Starter.zip."
             find "$GITHUB_WORKSPACE" -type f -name '*.zip' -print
             exit 1
           fi
