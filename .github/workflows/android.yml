@@ -1,243 +1,109 @@
-name: ADMAX Virtual Android Build
+name: ADMAX VIRTUAL - Android CI
 
 on:
-  push:
-    branches:
-      - main
-      - develop
-    paths:
-      - '**'
-      - '.github/workflows/android.yml'
   workflow_dispatch:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
 
 permissions:
   contents: read
 
 concurrency:
-  group: admax-virtual-build-${{ github.ref }}
+  group: admax-virtual-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build Debug and Release APK
+    name: Test and build APKs
     runs-on: ubuntu-latest
     timeout-minutes: 90
 
     steps:
-      # 1. Checkout repository
-      - name: Checkout repository
+      - name: Checkout source
         uses: actions/checkout@v4
 
-      # 2. Setup Java 17
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # 3. Setup Gradle
       - name: Set up Gradle 8.13
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
 
-      # 4. Prepare Android SDK
-      - name: Prepare Android SDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      # 5. Install Android SDK packages
-      - name: Install Android SDK packages
+      - name: Install Android SDK components
         shell: bash
         run: |
           set -euo pipefail
-
-          SDKMANAGER=""
-
-          for candidate in \
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "$ANDROID_HOME/cmdline-tools/bin/sdkmanager" \
-            "/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager"
-          do
-            if [ -x "$candidate" ]; then
-              SDKMANAGER="$candidate"
-              break
-            fi
-          done
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager was not found."
-            find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null || true
-            exit 1
-          fi
-
-          echo "Using SDK manager: $SDKMANAGER"
-
-          SDKMANAGER_DIR="$(dirname "$SDKMANAGER")"
-          echo "$SDKMANAGER_DIR" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-
-          yes | "$SDKMANAGER" --licenses || true
-
-          "$SDKMANAGER" --install \
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install \
             "platform-tools" \
             "platforms;android-36" \
             "build-tools;36.0.0"
 
-          "$SDKMANAGER" --list_installed
-
-      # 6. Locate and extract source ZIP
-      - name: Extract ADMAX Virtual source
+      - name: Validate project inputs and native libraries
         shell: bash
         run: |
           set -euo pipefail
+          test -f settings.gradle.kts
+          test -f build.gradle.kts
+          test -f app/build.gradle.kts
+          test -f app/src/main/AndroidManifest.xml
 
-          ZIP_FILE="ADMAX_VIRTUAL_Source_Starter.zip"
+          for abi in arm64-v8a armeabi-v7a; do
+            for lib in libmcloner.so libmclonervm.so libzkjktt.so; do
+              path="app/src/main/jniLibs/${abi}/${lib}"
+              test -s "$path" || {
+                echo "Missing or empty native library: $path"
+                exit 1
+              }
+            done
+          done
 
-          if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: $ZIP_FILE was not found in repository root."
-            echo "ZIP files found:"
-            find . -maxdepth 3 -type f -iname "*.zip"
-            exit 1
-          fi
-
-          mkdir -p extracted
-
-          unzip -oq "$ZIP_FILE" -d extracted
-
-          PROJECT_DIR="extracted/ADMAX_VIRTUAL_Source"
-
-          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "ERROR: Android project was not found."
-            echo "Expected: $PROJECT_DIR/app/build.gradle.kts"
-
-            find extracted -maxdepth 5 \
-              \( -name build.gradle -o -name build.gradle.kts \)
-
-            exit 1
-          fi
-
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          echo "Project found: $PROJECT_DIR"
-
-      # 7. Fix target SDK for CI workspace only
-      - name: Update target SDK for CI build
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          GRADLE_FILE="$PROJECT_DIR/app/build.gradle.kts"
-
-          echo "Checking targetSdk configuration..."
-
-          grep -n "targetSdk" "$GRADLE_FILE" || true
-
-          python3 - "$GRADLE_FILE" <<'PY'
-          import pathlib
-          import re
-          import sys
-
-          path = pathlib.Path(sys.argv[1])
-          content = path.read_text()
-
-          pattern = r'(targetSdk\s*=\s*)28'
-          updated, count = re.subn(pattern, r'\g<1>35', content)
-
-          if count:
-              path.write_text(updated)
-              print("Updated targetSdk from 28 to 35.")
-
-          match = re.search(r'targetSdk\s*=\s*(\d+)', updated)
-
-          if not match:
-              raise SystemExit("ERROR: targetSdk configuration was not found.")
-
-          target = int(match.group(1))
-
-          if target not in (33, 34, 35, 36):
-              raise SystemExit(
-                  f"ERROR: Unsupported targetSdk value: {target}"
-              )
-
-          print(f"Final targetSdk: {target}")
-          PY
-
-          grep -n "targetSdk" "$GRADLE_FILE"
-
-      # 8. Verify build environment
-      - name: Verify build environment
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          java -version
-          gradle --version
-
-          echo "ANDROID_HOME=$ANDROID_HOME"
-
-          test -d "$ANDROID_HOME/platforms/android-36"
-          test -d "$ANDROID_HOME/build-tools/36.0.0"
-
-          echo "Android SDK verification successful."
-
-      # 9. Run unit tests
       - name: Run unit tests
-        shell: bash
-        run: |
-          gradle -p "$PROJECT_DIR" \
-            :app:testDebugUnitTest \
-            --no-daemon \
-            --stacktrace
+        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
-      # 10. Build Debug APK
-      - name: Build Debug APK
-        shell: bash
-        run: |
-          gradle -p "$PROJECT_DIR" \
-            :app:assembleDebug \
-            --no-daemon \
-            --stacktrace
+      - name: Assemble Debug APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
 
-      # 11. Build Release APK
-      - name: Build Release APK
-        shell: bash
-        run: |
-          gradle -p "$PROJECT_DIR" \
-            :app:assembleRelease \
-            --no-daemon \
-            --stacktrace
+      - name: Assemble Release APK
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
 
-      # 12. Verify APK files
-      - name: Verify APK outputs
+      - name: Verify APK outputs and signatures
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "Debug APK files:"
+          DEBUG_APK="$(find app/build/outputs/apk/debug -type f -name '*.apk' -print -quit)"
+          RELEASE_APK="$(find app/build/outputs/apk/release -type f -name '*.apk' -print -quit)"
 
-          find "$PROJECT_DIR/app/build/outputs/apk/debug" \
-            -type f -name "*.apk"
+          test -n "$DEBUG_APK"
+          test -n "$RELEASE_APK"
 
-          echo "Release APK files:"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
 
-          find "$PROJECT_DIR/app/build/outputs/apk/release" \
-            -type f -name "*.apk"
+          "$APKSIGNER" verify --verbose "$DEBUG_APK"
+          "$APKSIGNER" verify --verbose "$RELEASE_APK"
 
-          test -n "$(find "$PROJECT_DIR/app/build/outputs/apk/debug" \
-            -type f -name "*.apk" -print -quit)"
+          mkdir -p build-ci
 
-          test -n "$(find "$PROJECT_DIR/app/build/outputs/apk/release" \
-            -type f -name "*.apk" -print -quit)"
+          cp "$DEBUG_APK" build-ci/ADMAX-VIRTUAL-debug.apk
+          cp "$RELEASE_APK" build-ci/ADMAX-VIRTUAL-release.apk
 
-          echo "APK verification successful."
+          sha256sum build-ci/*.apk | tee build-ci/SHA256SUMS.txt
 
-      # 13. Upload APK artifacts
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ADMAX-Virtual-APKs
-          path: |
-            extracted/ADMAX_VIRTUAL_Source/app/build/outputs/apk/debug/*.apk
-            extracted/ADMAX_VIRTUAL_Source/app/build/outputs/apk/release/*.apk
+          name: ADMAX-VIRTUAL-APKs-${{ github.run_number }}
+          path: build-ci/*
           if-no-files-found: error
           retention-days: 14
