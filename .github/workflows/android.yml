@@ -88,6 +88,35 @@ jobs:
       - name: Build Release APK
         run: gradle -p "$PROJECT_DIR" :app:assembleRelease --no-daemon --stacktrace
 
+      - name: Verify native libraries are packaged in both APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$PROJECT_DIR" <<'PY'
+          import glob, os, sys, zipfile
+          project = sys.argv[1]
+          expected = [
+              f"lib/{abi}/{name}"
+              for abi in ("arm64-v8a", "armeabi-v7a")
+              for name in ("libmcloner.so", "libmclonervm.so", "libzkjktt.so")
+          ]
+          for variant in ("debug", "release"):
+              matches = glob.glob(os.path.join(
+                  project, "app", "build", "outputs", "apk", variant, "**", "*.apk"
+              ), recursive=True)
+              if not matches:
+                  raise SystemExit(f"No {variant} APK found")
+              apk_path = matches[0]
+              with zipfile.ZipFile(apk_path) as apk:
+                  entries = set(apk.namelist())
+              missing = [entry for entry in expected if entry not in entries]
+              if missing:
+                  raise SystemExit(
+                      f"{variant} APK is missing native libraries: " + ", ".join(missing)
+                  )
+              print(f"{variant}: verified all {len(expected)} native library entries in {apk_path}")
+          PY
+
       - name: Verify APK signatures and collect outputs
         shell: bash
         run: |
