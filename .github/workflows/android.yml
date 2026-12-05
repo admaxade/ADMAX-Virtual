@@ -25,7 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           SOURCE_ZIP=""
-          for ZIP_NAME in "ADMAX_VIRTUAL_BlackBox_Integrated_Source.zip" "ADMAX_VIRTUAL_Platform_UI_Phase1.zip" "ADMAX_VIRTUAL_Source_Starter2_Updated.zip" "ADMAX_VIRTUAL_Source_Starter2.zip" "ADMAX_VIRTUAL_Source_Starter.zip"; do
+          for ZIP_NAME in "ADMAX_VIRTUAL_ShadowEngine_Full.zip" "ADMAX_VIRTUAL_BlackBox_Integrated_Source.zip" "ADMAX_VIRTUAL_Platform_UI_Phase1.zip" "ADMAX_VIRTUAL_Source_Starter2_Updated.zip" "ADMAX_VIRTUAL_Source_Starter2.zip" "ADMAX_VIRTUAL_Source_Starter.zip"; do
             SOURCE_ZIP="$(find "$GITHUB_WORKSPACE" -type f -name "$ZIP_NAME" -print -quit)"
             if [ -n "$SOURCE_ZIP" ]; then
               echo "Using source archive: $SOURCE_ZIP"
@@ -71,6 +71,10 @@ jobs:
         run: |
           set -euo pipefail
           test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+          test -d "$PROJECT_DIR/Bcore/src/main/java/top/niunaijun/blackbox"
+          grep -q 'implementation(project(":Bcore"))' "$PROJECT_DIR/app/build.gradle.kts"
+          grep -q 'doAttachBaseContext' "$PROJECT_DIR/app/src/main/java/com/admax/virtual/AdmaxApplication.kt"
+          grep -q 'installPackageAsUser' "$PROJECT_DIR/app/src/main/java/com/admax/virtual/runtime/ShadowRuntimeManager.kt"
           for abi in arm64-v8a armeabi-v7a; do
             for lib in libmcloner.so libmclonervm.so libzkjktt.so; do
               test -s "$PROJECT_DIR/app/src/main/jniLibs/$abi/$lib" || {
@@ -126,8 +130,8 @@ jobs:
           DEBUG_APK="$(find "$PROJECT_DIR/app/build/outputs/apk/debug" -type f -name '*.apk' -print -quit)"
           RELEASE_APK="$(find "$PROJECT_DIR/app/build/outputs/apk/release" -type f -name '*.apk' -print -quit)"
           test -n "$DEBUG_APK" && test -n "$RELEASE_APK"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$DEBUG_APK"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$RELEASE_APK"
+          "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --verbose "$DEBUG_APK"
+          "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --verbose "$RELEASE_APK"
           cp "$DEBUG_APK" "$OUT/ADMAX-VIRTUAL-debug.apk"
           cp "$RELEASE_APK" "$OUT/ADMAX-VIRTUAL-release.apk"
           sha256sum "$OUT"/*.apk > "$OUT/SHA256SUMS.txt"
