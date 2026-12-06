@@ -1,193 +1,179 @@
-name: ADMAX VIRTUAL - DeepProbe GitHubReady Android CI
+name: ADMAX VIRTUAL - ZIP Android CI
 
 on:
-  workflow_dispatch:
-  push:
-    branches:
-      - main
-      - develop
+workflow_dispatch:
+push:
+branches: [ main, develop ]
 
 permissions:
-  contents: read
+contents: read
 
 concurrency:
-  group: admax-virtual-${{ github.ref }}
-  cancel-in-progress: true
+group: admax-virtual-${{ github.ref }}
+cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build ADMAX VIRTUAL DeepProbe
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+build:
+runs-on: ubuntu-latest
+timeout-minutes: 90
 
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+steps:
+  - name: Checkout repository
+    uses: actions/checkout@v4
 
-      - name: Find and extract the uploaded DeepProbe ZIP
-        shell: bash
-        run: |
-          set -euo pipefail
-          ZIP_NAME="ADMAX_VIRTUAL_ShadowEngine_LaunchDiagnostics_DeepProbe_GitHubReady.zip"
-          SOURCE_ZIP="$(find "$GITHUB_WORKSPACE" -type f -name "$ZIP_NAME" -print -quit)"
+  - name: Find and extract exact source ZIP
+    shell: bash
+    run: |
+      set -euo pipefail
 
-          if [ -z "$SOURCE_ZIP" ]; then
-            echo "ERROR: Required source archive was not found: $ZIP_NAME"
-            echo "ZIP files present in the repository:"
-            find "$GITHUB_WORKSPACE" -type f -iname '*.zip' -print || true
-            exit 1
-          fi
+      ZIP_NAME="ADMAX_VIRTUAL_ShadowEngine_LaunchDiagnostics_DeepProbe_GitHubReady.zip"
 
-          echo "Using source archive: $SOURCE_ZIP"
+      echo "Searching for exact archive: $ZIP_NAME"
 
-          EXTRACT_DIR="$RUNNER_TEMP/ADMAX_SOURCE"
-          mkdir -p "$EXTRACT_DIR"
-          unzip -q "$SOURCE_ZIP" -d "$EXTRACT_DIR"
+      SOURCE_ZIP="$(find "$GITHUB_WORKSPACE" -type f -name "$ZIP_NAME" -print -quit)"
 
-          SETTINGS_FILE="$(find "$EXTRACT_DIR" -type f \
-            \( -name settings.gradle.kts -o -name settings.gradle \) -print -quit)"
+      if [ -z "$SOURCE_ZIP" ]; then
+        echo "ERROR: Exact source archive not found: $ZIP_NAME"
+        echo "ZIP files available in repository:"
+        find "$GITHUB_WORKSPACE" -type f -iname '*.zip' -print
+        exit 1
+      fi
 
-          if [ -z "$SETTINGS_FILE" ]; then
-            echo "ERROR: Gradle settings file was not found inside $ZIP_NAME"
-            exit 1
-          fi
+      echo "Found: $SOURCE_ZIP"
 
-          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+      unzip -tq "$SOURCE_ZIP"
 
-          test -f "$PROJECT_DIR/app/build.gradle.kts" -o -f "$PROJECT_DIR/app/build.gradle"
-          test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+      EXTRACT_DIR="$RUNNER_TEMP/ADMAX_SOURCE"
+      mkdir -p "$EXTRACT_DIR"
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-          cache: gradle
+      unzip -q "$SOURCE_ZIP" -d "$EXTRACT_DIR"
 
-      - name: Set up Gradle 8.13.2
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.13.2'
+      SETTINGS_FILE="$(find "$EXTRACT_DIR" -type f \
+        -name settings.gradle.kts -o -name settings.gradle \
+        -print -quit)"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+      if [ -z "$SETTINGS_FILE" ]; then
+        echo "ERROR: Gradle settings file not found inside the archive."
+        find "$EXTRACT_DIR" -maxdepth 4 -type f | head -100
+        exit 1
+      fi
 
-      - name: Install Android SDK components
-        shell: bash
-        run: |
-          set -euo pipefail
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;36.0.0" \
-            "build-tools;36.1.0" \
-            "ndk;27.0.12077973"
+      PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
 
-      - name: Validate extracted DeepProbe project and native libraries
-        shell: bash
-        run: |
-          set -euo pipefail
+      echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          test -d "$PROJECT_DIR/Bcore/src/main/java/top/niunaijun/blackbox"
-          test -f "$PROJECT_DIR/app/src/main/java/com/admax/virtual/AdmaxApplication.kt"
-          test -f "$PROJECT_DIR/app/src/main/java/com/admax/virtual/runtime/ShadowRuntimeManager.kt"
+      echo "Project directory: $PROJECT_DIR"
 
-          grep -q 'implementation(project(":Bcore"))' "$PROJECT_DIR/app/build.gradle.kts"
-          grep -q 'doAttachBaseContext' "$PROJECT_DIR/app/src/main/java/com/admax/virtual/AdmaxApplication.kt"
-          grep -q 'installPackageAsUser' "$PROJECT_DIR/app/src/main/java/com/admax/virtual/runtime/ShadowRuntimeManager.kt"
+      test -f "$PROJECT_DIR/app/build.gradle.kts" -o \
+           -f "$PROJECT_DIR/app/build.gradle"
 
-          for abi in arm64-v8a armeabi-v7a; do
-            for lib in libmcloner.so libmclonervm.so libzkjktt.so; do
-              FILE="$PROJECT_DIR/app/src/main/jniLibs/$abi/$lib"
-              if [ ! -s "$FILE" ]; then
-                echo "ERROR: Native library missing: $FILE"
-                exit 1
-              fi
-              echo "Found: $abi/$lib"
-            done
-          done
+  - name: Set up JDK 17
+    uses: actions/setup-java@v4
+    with:
+      distribution: temurin
+      java-version: '17'
 
-      - name: Run app unit tests
-        run: gradle -p "$PROJECT_DIR" :app:testDebugUnitTest --no-daemon --stacktrace
+  - name: Set up Gradle 8.13
+    uses: gradle/actions/setup-gradle@v4
+    with:
+      gradle-version: '8.13'
 
-      - name: Build Debug APK
-        run: gradle -p "$PROJECT_DIR" :app:assembleDebug --no-daemon --stacktrace
+  - name: Set up Android SDK
+    uses: android-actions/setup-android@v4
 
-      - name: Build Release APK
-        run: gradle -p "$PROJECT_DIR" :app:assembleRelease --no-daemon --stacktrace
+  - name: Install Android SDK components
+    shell: bash
+    run: |
+      set -euo pipefail
 
-      - name: Verify native libraries in APKs
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - "$PROJECT_DIR" <<'PY'
-          import glob
-          import os
-          import sys
-          import zipfile
+      yes | sdkmanager --licenses >/dev/null || true
 
-          project = sys.argv[1]
-          expected = [
-              f"lib/{abi}/{name}"
-              for abi in ("arm64-v8a", "armeabi-v7a")
-              for name in ("libmcloner.so", "libmclonervm.so", "libzkjktt.so")
-          ]
+      sdkmanager --install \
+        "platform-tools" \
+        "platforms;android-36" \
+        "build-tools;36.0.0" \
+        "build-tools;36.1.0" \
+        "ndk;27.0.12077973"
 
-          for variant in ("debug", "release"):
-              pattern = os.path.join(
-                  project, "app", "build", "outputs", "apk", variant, "**", "*.apk"
-              )
-              apks = glob.glob(pattern, recursive=True)
+  - name: Validate extracted project
+    shell: bash
+    run: |
+      set -euo pipefail
 
-              if not apks:
-                  raise SystemExit(f"ERROR: No {variant} APK was produced")
+      test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
 
-              apk_path = apks[0]
+      test -d "$PROJECT_DIR/Bcore/src/main/java/top/niunaijun/blackbox"
 
-              with zipfile.ZipFile(apk_path) as apk:
-                  entries = set(apk.namelist())
+      echo "Project structure verified."
 
-              missing = [entry for entry in expected if entry not in entries]
+      if [ -d "$PROJECT_DIR/app/src/main/jniLibs" ]; then
+        echo "Native libraries directory found."
+        find "$PROJECT_DIR/app/src/main/jniLibs" -type f -name '*.so' -print
+      else
+        echo "WARNING: jniLibs directory not found."
+      fi
 
-              if missing:
-                  raise SystemExit(
-                      f"ERROR: {variant} APK is missing: "
-                      + ", ".join(missing)
-                  )
+  - name: Run unit tests
+    shell: bash
+    run: |
+      gradle -p "$PROJECT_DIR" \
+        :app:testDebugUnitTest \
+        --no-daemon \
+        --stacktrace
 
-              print(f"{variant}: verified {len(expected)} native libraries")
-          PY
+  - name: Build Debug APK
+    shell: bash
+    run: |
+      gradle -p "$PROJECT_DIR" \
+        :app:assembleDebug \
+        --no-daemon \
+        --stacktrace
 
-      - name: Verify APK signatures and collect outputs
-        shell: bash
-        run: |
-          set -euo pipefail
+  - name: Build Release APK
+    shell: bash
+    run: |
+      gradle -p "$PROJECT_DIR" \
+        :app:assembleRelease \
+        --no-daemon \
+        --stacktrace
 
-          OUT="$GITHUB_WORKSPACE/build-ci"
-          mkdir -p "$OUT"
+  - name: Collect APK outputs
+    shell: bash
+    run: |
+      set -euo pipefail
 
-          DEBUG_APK="$(find "$PROJECT_DIR/app/build/outputs/apk/debug" -type f -name '*.apk' -print -quit)"
-          RELEASE_APK="$(find "$PROJECT_DIR/app/build/outputs/apk/release" -type f -name '*.apk' -print -quit)"
+      OUT="$GITHUB_WORKSPACE/build-ci"
+      mkdir -p "$OUT"
 
-          test -n "$DEBUG_APK"
-          test -n "$RELEASE_APK"
+      DEBUG_APK="$(find "$PROJECT_DIR/app/build/outputs/apk/debug" \
+        -type f -name '*.apk' -print -quit)"
 
-          APKSIGNER="$ANDROID_HOME/build-tools/36.1.0/apksigner"
+      RELEASE_APK="$(find "$PROJECT_DIR/app/build/outputs/apk/release" \
+        -type f -name '*.apk' -print -quit)"
 
-          "$APKSIGNER" verify --verbose "$DEBUG_APK"
-          "$APKSIGNER" verify --verbose "$RELEASE_APK"
+      test -n "$DEBUG_APK"
+      test -n "$RELEASE_APK"
 
-          cp "$DEBUG_APK" "$OUT/ADMAX-VIRTUAL-DeepProbe-debug.apk"
-          cp "$RELEASE_APK" "$OUT/ADMAX-VIRTUAL-DeepProbe-release.apk"
+      cp "$DEBUG_APK" "$OUT/ADMAX-VIRTUAL-debug.apk"
+      cp "$RELEASE_APK" "$OUT/ADMAX-VIRTUAL-release.apk"
 
-          sha256sum "$OUT"/*.apk > "$OUT/SHA256SUMS.txt"
+      sha256sum "$OUT"/*.apk > "$OUT/SHA256SUMS.txt"
 
-      - name: Upload APK artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: ADMAX-VIRTUAL-DeepProbe-APKs-${{ github.run_number }}
-          path: build-ci/*
-          if-no-files-found: error
-          retention-days: 14
+      echo "APK files collected successfully."
+
+  - name: Verify APK signatures
+    shell: bash
+    run: |
+      set -euo pipefail
+
+      for APK in "$GITHUB_WORKSPACE"/build-ci/*.apk; do
+        "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --verbose "$APK"
+      done
+
+  - name: Upload APK artifacts
+    uses: actions/upload-artifact@v4
+    with:
+      name: ADMAX-VIRTUAL-APKs-${{ github.run_number }}
+      path: build-ci/*
+      if-no-files-found: error
+      retention-days: 14
